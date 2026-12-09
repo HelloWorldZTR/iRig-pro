@@ -45,4 +45,8 @@ print(json.dumps({
     'nau_readback': {hex(reg): hex(x[12+i]) for i, reg in enumerate([0x32,0x33,0x34,0x31,0x03,0x1c])},
     'tx_nonzero_frames': x[18], 'key_inputs_pa2_pa3': x[19],
     'readback_errors': x[20], 'gain_updates': x[21], 'dac_osr_register': hex(x[22]),
+    'headphone_fault': x[23],
+    'headphone_fault_name': {0: 'none', 1: 'i2c', 2: 'clock_reset_or_changed',
+                            3: 'dac_rate_changed', 4: 'pump_off',
+                            5: 'pump_emergency_shutdown'}.get(x[23], 'unknown'),
 }, indent=2))

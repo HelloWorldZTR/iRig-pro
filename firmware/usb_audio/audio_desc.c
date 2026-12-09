@@ -84,7 +84,7 @@ ALIGNED_HEAD static uint8_t g_usbd_descriptor[USB_DEVICE_DESC_LEN] ALIGNED_TAIL 
   HBYTE(USBD_AUDIO_VENDOR_ID),           /* idVendor */
   LBYTE(USBD_AUDIO_PRODUCT_ID),          /* idProduct */
   HBYTE(USBD_AUDIO_PRODUCT_ID),          /* idProduct */
-  0x02,                                  /* bcdDevice rel. 2.02: corrected DAC clocks */
+  0x07,                                  /* bcdDevice rel. 2.07: codec fault guard */
   0x02,
   USB_MFC_STRING,                        /* Index of manufacturer string */
   USB_PRODUCT_STRING,                    /* Index of product string */

@@ -1,14 +1,18 @@
 #include "board.h"
+#include "nau88l25.h"
 
 volatile uint32_t diagnostics[16];
 volatile uint32_t audio_debug[64] = {1};
-bool adc_ready, dac_ready;
+volatile bool adc_ready, dac_ready;
 uint16_t audio_logic_trace[4096];
 volatile bool reset_requested;
 volatile uint32_t playback_debug[24] = {2};
 static volatile int16_t playback_volume_q8 = -12 * 256;
 static volatile bool playback_mute;
 static volatile bool diagnostic_refresh = true, diagnostic_continuous;
+volatile uint32_t headphone_debug[32] = {2};
+static volatile bool headphone_refresh = true;
+void board_request_headphone_diagnostics(void) { headphone_refresh = true; }
 
 int16_t board_playback_volume(void) { return playback_volume_q8; }
 bool board_playback_muted(void) { return playback_mute; }
@@ -138,7 +142,10 @@ static bool es_read(uint8_t reg, uint8_t *value)
     return ok;
 }
 #define ES(reg, value) do { if (!write_reg(0x20, reg, value, false)) return false; } while (0)
-#define NAU(reg, value) do { if (!write_reg(0x1a, reg, value, true)) return false; } while (0)
+static bool nau_write(uint16_t reg, uint16_t value)
+{
+    return write_reg(0x1a, reg, value, true);
+}
 static bool nau_read(uint16_t reg, uint16_t *value)
 {
     bool ok = start() && send_byte(0x34) && send_byte(reg >> 8) &&
@@ -212,11 +219,11 @@ static void playback_controls(void)
     uint16_t digital = 0xcf - 2u * (attenuation - analog);
     bool ok = true;
     /* Mute before changing gains; unmute after both channels are programmed. */
-    if (mute) ok = write_reg(0x1a, 0x31, 0x0200, true);
+    if (mute) ok = write_reg(0x1a, 0x31, NAU88L25_MUTE_BASE | 0x0200, true);
     ok = ok && write_reg(0x1a, 0x32, hp, true);
     ok = ok && write_reg(0x1a, 0x33, digital, true);
     ok = ok && write_reg(0x1a, 0x34, digital | 0x0200, true);
-    if (!mute) ok = ok && write_reg(0x1a, 0x31, 0, true);
+    if (!mute) ok = ok && write_reg(0x1a, 0x31, NAU88L25_MUTE_BASE, true);
     if (!ok) { playback_debug[8]++; return; }
     applied_volume = volume; applied_mute = mute;
     playback_debug[3] = (uint32_t)(int32_t)volume;
@@ -276,45 +283,85 @@ bool codec_init(void)
     diagnostics[0] = 1;
     adc_ready = true;
     audio_debug[1] = 1;
-    /* NAU88L25B datasheet section 14.1. Fixed TRS output. */
-    NAU(0, 0); NAU(0, 0);
-    NAU(2, 1);
-    NAU(0x66, 0x0060);
-    delay_ms(2);
-    NAU(0x76, 0x3140);
-    NAU(0x0c, 3);
-    NAU(0x12, 0xffff);
-    NAU(0x1a, 0);
-    /* NAU88L25B section 9: internal MCLK must be 256 fs.
-     * MCLK pin 24.576 MHz / 2 = 12.288 MHz, DAC / 2 = 6.144 MHz.
-     * Use OSR 128 below, so the DAC rate is exactly 48 kHz. */
-    NAU(0x03, 0x0012);
-    NAU(0x1c, 0x000a); /* I2S, 24-bit */
-    NAU(0x1d, 0);
-    NAU(0x2c, 2); /* DAC OSR 128, 6.144 MHz converter clock. */
-    NAU(0x01, 0x0650); /* DAC L/R, DAC and I2S clocks */
-    NAU(0x73, 0x3308);
-    NAU(0x80, 0x00a0);
-    NAU(0x66, 0x0360);
-    NAU(0x68, 0x8000);
-    NAU(0x7f, 0x003c);
-    NAU(0x7f, 0x003f);
-    /* Initial -12 dB headphone attenuation; USB/buttons can then set -60..0 dB. */
-    NAU(0x32, 12u * 65u);
-    NAU(0x33, 0x00cf);
-    NAU(0x34, 0x02cf);
-    delay_ms(250);
-    NAU(0x0c, 0);
-    NAU(0x66, 0x0060);
+    if (!nau88l25_init(nau_write, delay_ms)) {
+        /* Refresh the ACK map after a failed initialization. */
+        diagnostics[12] = diagnostics[13] = 0;
+        for (unsigned addr = 1; addr < 64; addr++) {
+            bool ack = start() && send_byte(addr << 1);
+            stop();
+            if (ack) diagnostics[12 + addr / 32] |= 1u << (addr % 32);
+        }
+        return false;
+    }
     diagnostics[0] = 2;
     dac_ready = true;
     audio_debug[2] = 1;
     return true;
 }
 
+/* A codec reset can restore clock defaults while the MCU keeps running.
+ * Latch off the headphone rail; never automatically restart a faulty output.
+ * USB recording and the separate ES9821Q supply remain available. */
+static void headphone_health_check(void)
+{
+    static uint32_t last_check;
+    uint32_t now = DWT->CYCCNT;
+    if (!dac_ready || (uint32_t)(now - last_check) < system_core_clock / 20) return;
+    last_check = now;
+    static const uint16_t regs[] = {0x03, 0x2c, 0x81};
+    uint16_t values[3];
+    enum nau88l25_fault fault = NAU88L25_OK;
+    for (unsigned i = 0; i < 3; i++) {
+        if (!nau_read(regs[i], &values[i])) {
+            diagnostics[1] = 0x001a0000u | regs[i];
+            fault = NAU88L25_I2C_FAULT;
+            break;
+        }
+    }
+    if (fault == NAU88L25_OK)
+        fault = nau88l25_check_state(values[0], values[1], values[2]);
+    if (fault == NAU88L25_OK) return;
+    dac_ready = false; /* DMA sends zero after this point. */
+    gpio_bits_reset(GPIOB, GPIO_PINS_2);
+    playback_mute = true;
+    playback_debug[23] = fault;
+    diagnostics[0] = 3; /* Runtime headphone fault, ADC remains available. */
+    diagnostics[2] = 0;
+    audio_debug[2] = 0;
+    headphone_refresh = true;
+}
+
 void board_diagnostics(void)
 {
+    headphone_health_check();
     playback_controls();
+    if (headphone_refresh) {
+        headphone_refresh = false;
+        static const uint16_t hp_regs[] = {
+            0x01, 0x02, 0x03, 0x0c, 0x1c, 0x1d, 0x1e, 0x2c,
+            0x31, 0x32, 0x33, 0x34, 0x50, 0x58, 0x66, 0x68,
+            0x6a, 0x72, 0x73, 0x74, 0x76, 0x7f, 0x80, 0x81
+        };
+        uint32_t snapshot[32] = {2};
+        snapshot[1] = headphone_debug[1] + 1;
+        snapshot[3] = headphone_debug[3];
+        snapshot[4] = dac_ready;
+        snapshot[5] = diagnostics[0];
+        snapshot[6] = sizeof(hp_regs) / sizeof(hp_regs[0]);
+        snapshot[7] = diagnostics[1];
+        for (unsigned i = 0; i < snapshot[6]; i++) {
+            uint16_t value;
+            if (nau_read(hp_regs[i], &value)) {
+                snapshot[2] |= 1u << i;
+                snapshot[8+i] = value;
+            } else snapshot[3]++;
+        }
+        /* Publish one complete snapshot. Never perform I2C in a USB IRQ. */
+        uint32_t primask = __get_PRIMASK();
+        __disable_irq();
+        for (unsigned i = 0; i < 32; i++) headphone_debug[i] = snapshot[i];
+        __set_PRIMASK(primask);
+    }
     diagnostics[14] = GPIOA->idt;
     diagnostics[15] = GPIOB->idt;
     static const uint8_t regs[] = {0,1,2,3,4,5,6,7,8,18,20,26,27,29,30,31,

@@ -144,6 +144,19 @@ static usb_sts_type class_setup_handler(void *udev, usb_setup_type *setup)
   usbd_core_type *pudev = (usbd_core_type *)udev;
   uint16_t len;
 
+  if (setup->bmRequestType == 0xc1 && setup->bRequest == 0x47 &&
+      setup->wValue == 0 && setup->wIndex == 0) {
+    static uint32_t snapshot[32];
+    for (unsigned i = 0; i < 32; i++) snapshot[i] = headphone_debug[i];
+    usbd_ctrl_send(pudev, (uint8_t *)snapshot, MIN(setup->wLength, sizeof(snapshot)));
+    return USB_OK;
+  }
+  if (setup->bmRequestType == 0x41 && setup->bRequest == 0x48 &&
+      setup->wValue == 0 && setup->wIndex == 0 && setup->wLength == 0) {
+    board_request_headphone_diagnostics();
+    usbd_ctrl_send_status(pudev);
+    return USB_OK;
+  }
   if (setup->bmRequestType == 0xc1 && setup->bRequest == 0x45 &&
       setup->wValue == 0 && setup->wIndex == 0) {
     usbd_ctrl_send(pudev, (uint8_t *)playback_debug, MIN(setup->wLength, sizeof(playback_debug)));

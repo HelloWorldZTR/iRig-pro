@@ -7,7 +7,7 @@ void delay_ms(uint32_t ms);
 bool codec_init(void);
 extern volatile uint32_t diagnostics[16];
 extern volatile uint32_t audio_debug[64];
-extern bool adc_ready, dac_ready;
+extern volatile bool adc_ready, dac_ready;
 
 extern volatile bool reset_requested;
 void board_diagnostics(void);
@@ -23,3 +23,5 @@ void board_set_playback_volume(int16_t volume);
 void board_set_playback_mute(bool mute);
 void board_request_diagnostics(bool continuous);
 extern volatile uint32_t playback_debug[24];
+extern volatile uint32_t headphone_debug[32];
+void board_request_headphone_diagnostics(void);

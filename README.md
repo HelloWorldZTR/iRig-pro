@@ -54,3 +54,5 @@ USB 固件使用 QFN32 的 OTGHS1 Device 配置，板上无 VBUS 检测 GPIO。P
 ## 固件开发与下载
 
 固件源码位于 `firmware/`。构建、GPIO 状态、无需按键进入 ROM ISP 的 `--iap` 命令及烧录方法见 [固件 README](firmware/README.md#软件进入-isp--dfu-与烧录)。
+
+U8 接地虚焊已由用户修复，输出恢复稳定 1.799 V。当前板上和源码为 2.07：空载满幅、带耳机录放、三次重启及耳放复位断电保护测试通过，用户已确认静音尖锐声消失、音乐正常且音量足够。详见[固件 README](firmware/README.md)。
