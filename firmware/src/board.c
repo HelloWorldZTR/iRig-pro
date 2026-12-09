@@ -12,6 +12,52 @@ static volatile bool playback_mute;
 static volatile bool diagnostic_refresh = true, diagnostic_continuous;
 volatile uint32_t headphone_debug[32] = {2};
 static volatile bool headphone_refresh = true;
+static volatile bool dac_requested = true, dac_control_busy;
+static volatile uint32_t dac_command, dac_completed, dac_result;
+static bool force_gain_apply = true;
+static uint32_t adc_sample_cycle, headphone_sample_cycle;
+
+bool board_request_dac(bool enabled)
+{
+    if (dac_control_busy) return false;
+    dac_requested = enabled;
+    dac_command++;
+    dac_result = 1; /* Pending; USB accepts the command, main loop executes it. */
+    dac_control_busy = true;
+    return true;
+}
+
+void board_debug_snapshot(uint32_t snapshot[BOARD_DEBUG_WORDS])
+{
+    /* Called in USB IRQ: main-loop publication and same-priority DMA cannot
+     * interleave. A private EP0 buffer stays immutable through all packets. */
+    snapshot[0] = 0x47445249; /* "IRDG" */
+    snapshot[1] = 1;
+    snapshot[2] = BOARD_DEBUG_WORDS * 4;
+    snapshot[3] = 0x0209;
+    snapshot[4] = DWT->CYCCNT;
+    snapshot[5] = system_core_clock;
+    snapshot[6] = dac_requested;
+    snapshot[7] = adc_ready;
+    snapshot[8] = dac_ready;
+    snapshot[9] = dac_command;
+    snapshot[10] = dac_completed;
+    snapshot[11] = dac_control_busy ? 1 : dac_result;
+    snapshot[12] = adc_sample_cycle;
+    snapshot[13] = headphone_sample_cycle;
+    snapshot[14] = 7; /* Host-owned gain, ADC always enabled, HID volume keys. */
+    snapshot[15] = sizeof(audio_logic_trace);
+    for (unsigned i = 0; i < 16; i++) snapshot[16+i] = diagnostics[i];
+    for (unsigned i = 0; i < 64; i++) snapshot[32+i] = audio_debug[i];
+    for (unsigned i = 0; i < 24; i++) snapshot[96+i] = playback_debug[i];
+    for (unsigned i = 0; i < 32; i++) snapshot[120+i] = headphone_debug[i];
+    /* Live targets are authoritative, even before main-loop gain application. */
+    snapshot[97] = (uint32_t)(int32_t)playback_volume_q8;
+    snapshot[98] = playback_mute;
+    snapshot[30] = GPIOA->idt;
+    snapshot[31] = GPIOB->idt;
+}
+
 void board_request_headphone_diagnostics(void) { headphone_refresh = true; }
 
 int16_t board_playback_volume(void) { return playback_volume_q8; }
@@ -173,35 +219,7 @@ static bool nau_read(uint16_t reg, uint16_t *value)
 static void playback_controls(void)
 {
     uint32_t now = DWT->CYCCNT;
-    static uint32_t last_scan, last_apply;
-    static struct { bool raw, stable; uint32_t changed, repeat; } keys[2];
-    if ((uint32_t)(now - last_scan) >= system_core_clock / 1000) {
-        last_scan = now;
-        for (unsigned i = 0; i < 2; i++) {
-            bool pressed = !(GPIOA->idt & (GPIO_PINS_2 << i));
-            bool step = false;
-            if (pressed != keys[i].raw) {
-                keys[i].raw = pressed;
-                keys[i].changed = now;
-            }
-            if (pressed != keys[i].stable &&
-                (uint32_t)(now - keys[i].changed) >= system_core_clock / 50) {
-                keys[i].stable = pressed;
-                step = pressed;
-                keys[i].repeat = now + system_core_clock / 2;
-            } else if (pressed && keys[i].stable && (int32_t)(now - keys[i].repeat) >= 0) {
-                step = true;
-                keys[i].repeat = now + system_core_clock / 8;
-            }
-            if (step) {
-                __disable_irq();
-                board_set_playback_volume(playback_volume_q8 + (i ? 256 : -256));
-                if (i) playback_mute = false;
-                __enable_irq();
-                playback_debug[9 + i]++;
-            }
-        }
-    }
+    static uint32_t last_apply;
     int16_t volume = playback_volume_q8;
     bool mute = playback_mute;
     playback_debug[1] = (uint32_t)(int32_t)volume;
@@ -210,8 +228,9 @@ static void playback_controls(void)
     playback_debug[19] = (GPIOA->idt >> 2) & 3;
     static int16_t applied_volume = 32767;
     static bool applied_mute;
-    if (!dac_ready || (volume == applied_volume && mute == applied_mute) ||
-        (uint32_t)(now - last_apply) < system_core_clock / 50) return;
+    if (!dac_ready || (!force_gain_apply &&
+        ((volume == applied_volume && mute == applied_mute) ||
+         (uint32_t)(now - last_apply) < system_core_clock / 50))) return;
     last_apply = now;
     unsigned attenuation = (unsigned)(-volume / 256);
     unsigned analog = attenuation > 54 ? 54 : attenuation;
@@ -225,6 +244,7 @@ static void playback_controls(void)
     ok = ok && write_reg(0x1a, 0x34, digital | 0x0200, true);
     if (!mute) ok = ok && write_reg(0x1a, 0x31, NAU88L25_MUTE_BASE, true);
     if (!ok) { playback_debug[8]++; return; }
+    force_gain_apply = false;
     applied_volume = volume; applied_mute = mute;
     playback_debug[3] = (uint32_t)(int32_t)volume;
     playback_debug[4] = mute;
@@ -323,7 +343,6 @@ static void headphone_health_check(void)
     if (fault == NAU88L25_OK) return;
     dac_ready = false; /* DMA sends zero after this point. */
     gpio_bits_reset(GPIOB, GPIO_PINS_2);
-    playback_mute = true;
     playback_debug[23] = fault;
     diagnostics[0] = 3; /* Runtime headphone fault, ADC remains available. */
     diagnostics[2] = 0;
@@ -331,10 +350,66 @@ static void headphone_health_check(void)
     headphone_refresh = true;
 }
 
+/* Explicit DAC control only. ADC must keep generating the shared I2S clocks.
+ * Never perform this settling sequence in USB/DMA interrupts. */
+static void dac_control(void)
+{
+    if (!dac_control_busy) return;
+    bool enable = dac_requested;
+    if (!enable) {
+        dac_ready = false;
+        if (GPIOB->odt & GPIO_PINS_2) {
+            nau_write(0x31, NAU88L25_MUTE_BASE | 0x0200);
+            nau_write(0x32, 0x3000 | 54u * 65u);
+            delay_ms(10);
+            gpio_bits_reset(GPIOB, GPIO_PINS_2);
+        }
+        diagnostics[0] = adc_ready ? 1 : 0;
+        dac_result = 0;
+    } else if (!dac_ready) {
+        gpio_bits_reset(GPIOB, GPIO_PINS_2);
+        delay_ms(10);
+        gpio_bits_set(GPIOB, GPIO_PINS_2);
+        delay_ms(10);
+        enum nau88l25_fault fault = NAU88L25_I2C_FAULT;
+        uint16_t clock, rate, pump;
+        if (adc_ready && nau88l25_init(nau_write, delay_ms) &&
+            nau_read(0x03, &clock) && nau_read(0x2c, &rate) && nau_read(0x81, &pump))
+            fault = nau88l25_check_state(clock, rate, pump);
+        if (fault == NAU88L25_OK) {
+            force_gain_apply = true;
+            dac_ready = true;
+            playback_debug[23] = 0;
+            diagnostics[0] = 2;
+            dac_result = 0;
+        } else {
+            gpio_bits_reset(GPIOB, GPIO_PINS_2);
+            playback_debug[23] = fault;
+            diagnostics[0] = 3;
+            dac_result = 2; /* Initialization/health readback failed. No retry. */
+        }
+    } else dac_result = 0;
+    audio_debug[2] = dac_ready;
+    diagnostics[2] = adc_ready && dac_ready;
+    playback_controls(); /* Reapply the host gain after a successful restart. */
+    headphone_refresh = true;
+    dac_completed = dac_command;
+    dac_control_busy = false;
+}
+
 void board_diagnostics(void)
 {
+    dac_control();
     headphone_health_check();
     playback_controls();
+    /* Background sampling is independent of GET_DEBUG; reads cause no writes
+     * or refresh requests. ADC samples one register per 10 ms, HP once/sec. */
+    static uint32_t last_refresh;
+    if ((uint32_t)(DWT->CYCCNT - last_refresh) >= system_core_clock) {
+        last_refresh = DWT->CYCCNT;
+        diagnostic_refresh = true;
+        headphone_refresh = true;
+    }
     if (headphone_refresh) {
         headphone_refresh = false;
         static const uint16_t hp_regs[] = {
@@ -351,15 +426,16 @@ void board_diagnostics(void)
         snapshot[7] = diagnostics[1];
         for (unsigned i = 0; i < snapshot[6]; i++) {
             uint16_t value;
-            if (nau_read(hp_regs[i], &value)) {
+            if ((GPIOB->odt & GPIO_PINS_2) && nau_read(hp_regs[i], &value)) {
                 snapshot[2] |= 1u << i;
                 snapshot[8+i] = value;
-            } else snapshot[3]++;
+            } else if (GPIOB->odt & GPIO_PINS_2) snapshot[3]++;
         }
         /* Publish one complete snapshot. Never perform I2C in a USB IRQ. */
         uint32_t primask = __get_PRIMASK();
         __disable_irq();
         for (unsigned i = 0; i < 32; i++) headphone_debug[i] = snapshot[i];
+        headphone_sample_cycle = DWT->CYCCNT;
         __set_PRIMASK(primask);
     }
     diagnostics[14] = GPIOA->idt;
@@ -380,6 +456,6 @@ void board_diagnostics(void)
             audio_debug[18]++;
         }
         index = (index + 1) % sizeof(regs);
-        if (!index) diagnostic_refresh = false;
+        if (!index) { diagnostic_refresh = false; adc_sample_cycle = DWT->CYCCNT; }
     }
 }

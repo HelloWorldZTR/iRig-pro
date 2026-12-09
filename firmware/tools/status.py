@@ -41,6 +41,9 @@ if args.dfu:
         raise SystemExit('ROM DFU did not enumerate within 10 seconds. Check the connection and installed firmware.')
 elif args.reset:
     device.ctrl_transfer(0x41, 0x41, 0, 0, b'')
+elif device.bcdDevice >= 0x0208:
+    from debug import read_words, decode
+    print(json.dumps(decode(read_words(device)), indent=2))
 else:
     names = ['codec_stage', 'i2c_failed_address_register', 'codec_ready',
              'usb_playback_packets', 'usb_capture_packets', 'dma_tx_half_blocks',

@@ -84,7 +84,7 @@ ALIGNED_HEAD static uint8_t g_usbd_descriptor[USB_DEVICE_DESC_LEN] ALIGNED_TAIL 
   HBYTE(USBD_AUDIO_VENDOR_ID),           /* idVendor */
   LBYTE(USBD_AUDIO_PRODUCT_ID),          /* idProduct */
   HBYTE(USBD_AUDIO_PRODUCT_ID),          /* idProduct */
-  0x07,                                  /* bcdDevice rel. 2.07: codec fault guard */
+  0x09,                                  /* bcdDevice rel. 2.09: HID volume buttons */
   0x02,
   USB_MFC_STRING,                        /* Index of manufacturer string */
   USB_PRODUCT_STRING,                    /* Index of product string */
@@ -104,7 +104,7 @@ ALIGNED_HEAD static uint8_t g_usbd_configuration[USBD_AUDIO_CONFIG_DESC_SIZE] AL
   USB_DESCIPTOR_TYPE_CONFIGURATION,      /* bDescriptorType: configuration */
   LBYTE(USBD_AUDIO_CONFIG_DESC_SIZE),    /* wTotalLength: bytes returned */
   HBYTE(USBD_AUDIO_CONFIG_DESC_SIZE),    /* wTotalLength: bytes returned */
-  0x1 + AUDIO_INTERFACE_NUM,             /* bNumInterfaces: n interface */
+  0x2 + AUDIO_INTERFACE_NUM,             /* Audio control/streams + HID */
   0x01,                                  /* bConfigurationValue: configuration value */
   0x00,                                  /* iConfiguration: index of string descriptor describing
                                             the configuration */
@@ -369,10 +369,11 @@ ALIGNED_HEAD static uint8_t g_usbd_configuration[USBD_AUDIO_CONFIG_DESC_SIZE] AL
                                                       pipe provides new syncronization feedback data. this rate must be a power of
                                                       2, therefore only the power is reported back and the range of this field is from
                                                       1(2ms) to 9(512ms) */
-  0x00                                   /* bSynchAddress: 0x00*/
+  0x00,                                  /* bSynchAddress: 0x00*/
 #endif
 
 #endif
+  HID_VOLUME_CONFIGURATION(1) /* FS: 1 ms */
 };
 
 #if defined ( __ICCARM__ ) /* iar compiler */
@@ -384,7 +385,7 @@ ALIGNED_HEAD static uint8_t g_usbd_hs_configuration[USBD_AUDIO_CONFIG_DESC_SIZE]
   USB_DESCIPTOR_TYPE_CONFIGURATION,      /* bDescriptorType: configuration */
   LBYTE(USBD_AUDIO_CONFIG_DESC_SIZE),    /* wTotalLength: bytes returned */
   HBYTE(USBD_AUDIO_CONFIG_DESC_SIZE),    /* wTotalLength: bytes returned */
-  0x1 + AUDIO_INTERFACE_NUM,             /* bNumInterfaces: n interface */
+  0x2 + AUDIO_INTERFACE_NUM,             /* Audio control/streams + HID */
   0x01,                                  /* bConfigurationValue: configuration value */
   0x00,                                  /* iConfiguration: index of string descriptor describing
                                             the configuration */
@@ -649,10 +650,11 @@ ALIGNED_HEAD static uint8_t g_usbd_hs_configuration[USBD_AUDIO_CONFIG_DESC_SIZE]
                                                       pipe provides new syncronization feedback data. this rate must be a power of
                                                       2, therefore only the power is reported back and the range of this field is from
                                                       1(2ms) to 9(512ms) */
-  0x00                                   /* bSynchAddress: 0x00*/
+  0x00,                                  /* bSynchAddress: 0x00*/
 #endif
 
 #endif
+  HID_VOLUME_CONFIGURATION(4) /* HS: 8 microframes = 1 ms */
 };
 
 /**

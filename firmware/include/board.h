@@ -25,3 +25,8 @@ void board_request_diagnostics(bool continuous);
 extern volatile uint32_t playback_debug[24];
 extern volatile uint32_t headphone_debug[32];
 void board_request_headphone_diagnostics(void);
+
+/* Read-only, versioned diagnostic block (little-endian uint32_t). */
+#define BOARD_DEBUG_WORDS 152u
+void board_debug_snapshot(uint32_t snapshot[BOARD_DEBUG_WORDS]);
+bool board_request_dac(bool enabled);

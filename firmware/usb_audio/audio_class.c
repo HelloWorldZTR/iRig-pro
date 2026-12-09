@@ -14,6 +14,7 @@
 #include "audio_desc.h"
 #include "audio_codec.h"
 #include "bootloader.h"
+#include "hid_volume.h"
 
 /** @addtogroup AT32F402_405_middlewares_usbd_class
   * @{
@@ -94,6 +95,7 @@ static usb_sts_type class_init_handler(void *udev)
   usbd_core_type *pudev = (usbd_core_type *)udev;
   usb_audio_type *paudio = (usb_audio_type *)pudev->class_handler->pdata;
 
+  hid_volume_open(pudev);
   paudio->spk_freq = paudio->mic_freq = 48000;
   audio_codec_spk_alt_setting(0);
   audio_codec_mic_alt_setting(0);
@@ -115,6 +117,7 @@ static usb_sts_type class_clear_handler(void *udev)
   usb_sts_type status = USB_OK;
   usbd_core_type *pudev = (usbd_core_type *)udev;
 
+  hid_volume_close(pudev);
   audio_struct.mic_alt_setting = audio_struct.spk_alt_setting = 0;
   audio_codec_mic_alt_setting(0);
   audio_codec_spk_alt_setting(0);
@@ -144,6 +147,37 @@ static usb_sts_type class_setup_handler(void *udev, usb_setup_type *setup)
   usbd_core_type *pudev = (usbd_core_type *)udev;
   uint16_t len;
 
+  /* A new SETUP cancels any incomplete previous class OUT transaction. */
+  audio_struct.audio_cmd = 0;
+  if ((setup->bmRequestType & USB_REQ_RECIPIENT_MASK) == USB_REQ_RECIPIENT_INTERFACE &&
+      setup->wIndex == HID_VOLUME_INTERFACE) {
+    hid_volume_setup(pudev, setup);
+    return USB_OK;
+  }
+  if (setup->bmRequestType == 0xc1 && setup->bRequest == 0x49 &&
+      setup->wIndex == 0 && setup->wLength > 0) {
+    if (setup->wValue == 0) {
+      static uint32_t snapshot[BOARD_DEBUG_WORDS];
+      board_debug_snapshot(snapshot);
+      usbd_ctrl_send(pudev, (uint8_t *)snapshot, MIN(setup->wLength, sizeof(snapshot)));
+      return USB_OK;
+    }
+    /* Immutable startup GPIO trace shares the same read-only command.
+     * wValue >= 608 is its byte offset in the diagnostic address space. */
+    unsigned offset = setup->wValue - BOARD_DEBUG_WORDS * 4u;
+    if (setup->wValue >= BOARD_DEBUG_WORDS * 4u &&
+        !(offset & 3) && offset < sizeof(audio_logic_trace)) {
+      usbd_ctrl_send(pudev, (uint8_t *)audio_logic_trace + offset,
+                    MIN(setup->wLength, sizeof(audio_logic_trace) - offset));
+      return USB_OK;
+    }
+  }
+  if (setup->bmRequestType == 0x41 && setup->bRequest == 0x4a &&
+      setup->wIndex == 0 && setup->wLength == 0 && setup->wValue <= 1) {
+    if (board_request_dac(setup->wValue != 0)) usbd_ctrl_send_status(pudev);
+    else usbd_ctrl_unsupport(pudev);
+    return USB_OK;
+  }
   if (setup->bmRequestType == 0xc1 && setup->bRequest == 0x47 &&
       setup->wValue == 0 && setup->wIndex == 0) {
     static uint32_t snapshot[32];
@@ -314,6 +348,10 @@ static usb_sts_type class_ept0_rx_handler(void *udev)
   usb_audio_type *audio = dev->class_handler->pdata;
   if (audio->audio_cmd != AUDIO_REQ_SET_CUR) return USB_OK;
   audio->audio_cmd = 0;
+  if (dev->ept_out[0].trans_len != audio->audio_cmd_len) {
+    usbd_ctrl_unsupport(dev);
+    return USB_OK;
+  }
   if (audio->request_no == AUDIO_VOLUME_CONTROL) {
     int16_t value = (int16_t)(audio->g_audio_cur[0] | audio->g_audio_cur[1] << 8);
     audio_codec_set_spk_volume((uint16_t)value);
@@ -339,6 +377,10 @@ static usb_sts_type class_in_handler(void *udev, uint8_t ept_num)
   usbd_core_type *pudev = (usbd_core_type *)udev;
   usb_audio_type *paudio = (usb_audio_type *)pudev->class_handler->pdata;
   uint32_t len = 0;
+  if ((ept_num & 0x7f) == (HID_VOLUME_ENDPOINT & 0x7f)) {
+    hid_volume_sent();
+    return USB_OK;
+  }
 
   /* ...user code...
     trans next packet data
@@ -400,6 +442,7 @@ static usb_sts_type class_sof_handler(void *udev)
 {
   usbd_core_type *dev = udev;
   usb_audio_type *audio = dev->class_handler->pdata;
+  hid_volume_sof(dev);
   if (speaker_stopping) {
     uint16_t elapsed = (OTG_DEVICE(dev->usb_reg)->dsts_bit.soffn - speaker_stop_frame) & 0x3fff;
     if (!USB_OUTEPT(dev->usb_reg, USBD_AUDIO_SPK_OUT_EPT)->doepctl_bit.eptena || elapsed > 16) {
@@ -433,6 +476,7 @@ static usb_sts_type class_event_handler(void *udev, usbd_event_type event)
   switch(event)
   {
     case USBD_RESET_EVENT:
+      hid_volume_reset();
       paudio->mic_alt_setting = paudio->spk_alt_setting = 0;
       audio_codec_spk_alt_setting(0);
       audio_codec_mic_alt_setting(0);
@@ -441,6 +485,7 @@ static usb_sts_type class_event_handler(void *udev, usbd_event_type event)
 
       break;
     case USBD_SUSPEND_EVENT:
+      hid_volume_close(pudev);
       paudio->spk_alt_setting = 0;
       audio_codec_spk_alt_setting(paudio->spk_alt_setting);
       paudio->mic_alt_setting = 0;
@@ -452,6 +497,7 @@ static usb_sts_type class_event_handler(void *udev, usbd_event_type event)
 
       break;
     case USBD_WAKEUP_EVENT:
+      if (pudev->conn_state == USB_CONN_STATE_CONFIGURED) hid_volume_open(pudev);
       /* ...user code... */
 
       break;

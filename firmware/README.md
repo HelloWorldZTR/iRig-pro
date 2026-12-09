@@ -2,9 +2,92 @@
 
 目标板为根目录 README 中的 AT32F405KCU7-4 / Rev E SW4 版本。
 
-当前实现固定 48 kHz、USB 16-bit 双声道录放，I²SF5 使用 24-bit / 32-bit 时隙。录音左声道对应乐器输入，右声道对应硬件接 VCM 的第二 ADC 通道。系统输出音量/静音与板上音量 ± 键已接入，MON 尚未实现。D2（PA5，原 MON 灯）现用作启动指示，MCU 完成时钟和 GPIO 初始化后立即常亮，独立于 codec 初始化结果。耳机总增益默认 −12 dB，可调范围 −60～0 dB。
+当前实现固定 48 kHz、USB 16-bit 双声道录放，I²SF5 使用 24-bit / 32-bit 时隙。录音左声道对应乐器输入，右声道对应硬件接 VCM 的第二 ADC 通道。音量/静音由主机通过 UAC 1.0 控制，板上 ± 键通过 HID 通知主机调节音量，MON 尚未实现。D2（PA5，原 MON 灯）现用作启动指示，MCU 完成时钟和 GPIO 初始化后立即常亮，独立于 codec 初始化结果。耳机总增益默认 −12 dB，可调范围 −60～0 dB。
 
-## 当前版本：2.07，U8 补焊后的验证
+## 当前版本：2.09，HID 按键与主机统一音量
+
+2.07 的已验收修复先独立提交为 `66f7691`。2.08 保留已验证的耳放初始化与时钟，增加统一只读 USB 查询和独立 DAC 开关。**ADC 不允许关闭**：ES9821Q 是共享 I²S 时钟主机，PA7 始终开启；关闭 DAC 不影响 ADC 录音、USB 枚举或 I²S 时钟。
+
+音量仍使用标准 UAC 1.0 Feature Unit（ID 5、AudioControl 接口 0、主声道 0）：Volume 支持 `SET_CUR / GET_CUR / GET_MIN / GET_MAX / GET_RES`，范围 −60～0 dB、步长 1 dB；Mute 支持 `SET_CUR / GET_CUR`。音量下发无需专用驱动。2.09 另外增加标准 HID Consumer Control，SW1/SW2 向主机发送音量减/加，固件不会绕过主机直接修改增益。请求的目标值与芯片已应用值分别报告；DAC 关闭期间仍接收主机音量，重新开启时重新应用。故障切断耳放电源，不擅自修改主机的音量/静音目标。依据 [USB Audio 1.0 §5.2.2.4](https://www.usb.org/sites/default/files/audio10.pdf)。
+
+### 板上 ± 键调节电脑音量
+
+系统输出设备选择 **iRig-Pro HS Audio**，即可用板上 SW1（PA2）降低音量、SW2（PA3）提高音量。路径为：按键 → HID 音量键 → 系统音量 → UAC `SET_CUR` → 耳放增益，电脑滑块与实际音量使用同一份主机状态。
+
+- 这与键盘媒体音量键相同，作用于**系统当前输出设备**，不能指定某一个非默认声卡或 DAW 独立推子。不同系统的步长和长按重复策略由系统决定，不固定为每按一次 1 dB。
+- 固件每 1 ms 检查 GPIO，20 ms 消抖；按下/松开分别上报。长按保持 HID 状态，由主机重复调节，固件不额外重复加减。两键同时按下停止上报，需全部松开后恢复；上电/USB 恢复时若键被按住，也须先松开。
+- USB 保留原 UAC 1.0 三个接口，增加接口 3 的 HID Consumer Control，IN 端点 `0x84`、1 字节报告；bit0=Volume Increment（Usage `0xE9`），bit1=Volume Decrement（`0xEA`），0=释放。无输出报告、Boot 协议或任意键盘输入功能。FS/HS 都按 1 ms 中断轮询。
+- 调试 JSON 中 `control.hid_volume_keys` 表示支持；`playback.hid_volume_down_presses / hid_volume_up_presses` 是上报的按下次数（长按计一次），`volume_db / applied_volume_db` 可检查主机下发和实际应用。`key_inputs_pa2_pa3` 仍是按下为低的 GPIO 原始位。
+
+HID 分派和端点生命周期参考雅特力官方 `middlewares/usbd_class/audio_hid`，传输继续使用未修改的官方 USB 驱动；报告语义依据 [USB HID Usage Tables（Consumer 页）](https://www.usb.org/sites/default/files/hut1_3_0.pdf)。macOS 已识别 Consumer Control，用户已确认短按、长按都会更新电脑音量，回读也确认主机目标和耳放应用增益跟随变化。其他操作系统未在本轮实机验证。
+
+2.09 已用官方工具链编译、刷写并回读校验（23,996 字节）。HID 控制请求、按键消抖单测及原有录放回归通过，实物按键已由用户验收。见 [2.09 验证记录](validation/hid-volume-2026-12-09.md)。
+
+```sh
+# HID 描述符和控制请求检查，不会模拟按键
+firmware/.venv/bin/python firmware/tests/hid_volume_check.py
+# 纯 C 按键消抖测试，无需连接板子
+cc -std=c11 -Wall -Wextra -Werror -Ifirmware/include firmware/src/volume_keys.c firmware/tests/volume_keys_test.c -o /tmp/irig-keys-test
+/tmp/irig-keys-test
+```
+
+### 统一调试命令
+
+在项目根目录执行，默认只读，不占用/解绑 CoreAudio 接口：
+
+```sh
+# 一次读取所有状态（GPIO、ADC、耳放、USB/DMA、队列、音量和错误）
+firmware/.venv/bin/python firmware/tools/debug.py
+# status.py 在 2.08 上也使用同一份统一状态，旧版仍可读取基础状态
+firmware/.venv/bin/python firmware/tools/status.py
+# 原始协议字和启动时 GPIO 采样（非实时逻辑分析仪）
+firmware/.venv/bin/python firmware/tools/debug.py --raw
+firmware/.venv/bin/python firmware/tools/debug.py --trace firmware/build/startup-gpio.bin
+# 显式关闭/开启 DAC，命令等待完成后打印状态；ADC 始终保持开启
+firmware/.venv/bin/python firmware/tools/debug.py --dac off
+firmware/.venv/bin/python firmware/tools/debug.py --dac on
+```
+
+读取状态不会触发寄存器写入、刷新请求、计数清零或电源切换。主循环独立每秒采集一轮寄存器：ADC 每 10 ms 读一个、约 320 ms 完成一轮；耳放每秒采集一份，发布时保留整份快照。USB/DMA 计数为读取时的值，寄存器为缓存，不是同一时刻的模拟测量；有效位为 0 时 JSON 显示 `null`。ADC 缓存是滚动更新，`last_sweep_age_ms` 指上次完整扫描结束；耳放 `sample_age_ms` 指整份采集完成。ADC 峰值跨寄存器，不可视为精密瞬时测量。
+
+关闭 DAC 会先静音再拉低 PB2（耳放 1.8 V），USB 播放包仍按正常时序消费，避免缓冲溢出和重新开启时播放积压音频。开启约需 0.7 秒，复用 2.07 初始化并检查时钟/OSR/电荷泵，再恢复主机增益。故障时保持 PB2 关闭，不自动重启；排除故障后可显式 `--dac on` 重试。`dac_requested` 是请求值，`dac_ready` 才是初始化成功值；GPIO 使能状态不是电压测量。
+
+### USB 调试协议 v1
+
+保留原有 `0x40～0x48` 请求以兼容旧工具；新工具统一使用以下接口 0 的厂商控制请求，没有任意寄存器写入接口：
+
+| 操作 | bmRequestType / bRequest | wValue | wIndex / wLength |
+|---|---|---|---|
+| GET_DEBUG，只读状态 | `0xC1 / 0x49` | `0` | `0 / 608`；允许短读，超长截到 608 |
+| GET_DEBUG，启动 GPIO trace | `0xC1 / 0x49` | `608 + offset`，offset 按 4 字节对齐 | `0 / 所需长度`，最多到 trace 尾部 |
+| SET_DAC，独立写命令 | `0x41 / 0x4A` | `0` 关，`1` 开 | `0 / 0` |
+
+GET_DEBUG 的 `wLength` 必须大于 0；状态区只接受 `wValue=0`，trace 区共 8192 字节。错误方向、接口、偏移、长度或开关值返回 STALL。SET_DAC 在忙时返回 STALL，不能覆盖正在执行的命令；不提供 ADC 开关。
+
+状态块为 152 个小端 uint32（608 字节）。USB SETUP 时复制，跨 EP0 数据包保持不变。内容如下，完整字段名和解析见 `tools/debug.py`：
+
+| word 索引 | 内容 |
+|---|---|
+| 0～5 | magic=`0x47445249`（字节 `IRDG`）、协议版本 1、长度 608、固件 BCD、采样 DWT 周期数、CPU Hz |
+| 6～8 | DAC 请求开启、ADC 就绪、DAC 就绪 |
+| 9～11 | 请求序号、完成序号、结果：0 完成/空闲、1 忙、2 初始化失败 |
+| 12～15 | ADC 上轮完成周期、耳放快照周期、能力位（bit0 主机统一增益、bit1 禁止关闭 ADC、bit2 HID 音量键）、trace 字节数 |
+| 16～31 | 原基础诊断 16 words（含 GPIO、USB/DMA、错误计数） |
+| 32～95 | 原音频诊断 64 words（含 ADC 32 寄存器、有效位、队列、USB 端点和采样峰值） |
+| 96～119 | 原播放诊断 24 words；word 97/99 是有符号 Q8 目标/已应用音量，98/100 是目标/已应用静音，105/106 是 HID −/＋按下计数，119 是耳放故障 |
+| 120～151 | 耳放 schema 2 的完整快照，含 24 寄存器及有效位；寄存器顺序见 `HP_REGS` |
+
+序号、计数和 DWT 都按 uint32 回绕，时间差用无符号模减；DWT 在 216 MHz 下约每 19.88 秒回绕，age 适用于正常持续刷新的缓存。故障与关闭时不要把历史已应用音量或寄存器缓存当成当前有声输出。上电恢复 DAC 默认开启，开关状态不写 Flash。
+
+硬件回归命令（会临时静音、切换 DAC、改变音量，并恢复初始控制值；只播放全零数据）：
+
+```sh
+firmware/.venv/bin/python firmware/tests/usb_controls_check.py
+```
+
+2.08 已构建、烧录并完整回读校验（22,876 字节），UAC 请求、macOS CoreAudio 音量、只读诊断、DAC 两次开关与静音双向数据流回归通过；最终恢复 −23 dB、未静音。详见 [2.08 验证记录](validation/usb-controls-2026-12-09.md)。本轮未重新进行有声试听。
+
+## 已验证基线：2.07，U8 补焊后的验证
 
 用户找到 U8 接地虚焊，补焊后输出稳定 **1.799 V**；此前 U8 输入/输出/使能为 3.3/1.647/3.3 V，耳放曾在 MCU 不重启时整组回到复位默认值。此前寄存器对照实验是在异常供电下完成，不能据此把某个偏置位、时钟设置或去耦容量认定为唯一根因。
 
@@ -18,7 +101,7 @@
 
 ## 历史状态：2.06 实验未通过试听
 
-以下均为补焊前的调查记录，当前版本和板上状态以上方 2.07 为准。
+以下为补焊前的历史调查记录；不代表上方 2.08 的当前状态。
 
 2026-12-09：2.06 对照实验将故障定位到 Class-G 升档及输出级配置，但没有解决实际噪音。恢复正常 Class-AB 偏置后，空载左右/双声道直到 0 dBFS 的寄存器检查通过；用户接回耳机仍报告尖锐声，且数字及模拟静音、没有播放数据时仍响。恢复原驱动 trim、增加泵电压保持后，用户均反馈噪音未消失。最后尝试原 DAC 时钟延迟及泵快时钟时，用户指出“不戴耳机都能听到”，已立即停止试验。
 
@@ -110,17 +193,18 @@ firmware/.venv/bin/python firmware/tools/playback_control.py --volume-db -12 --m
 ## 音量与静音用法
 
 - 系统选择 `iRig-Pro HS Audio` 后，可用系统输出音量与静音。USB UAC1 声明播放主声道的 Volume/Mute Feature Unit，音量用有符号 1/256 dB 单位，范围 −60～0 dB，步长 1 dB；录音增益仍固定。
-- SW1 / PA2 为音量 −，SW2 / PA3 为音量 ＋。20 ms 消抖，每次 1 dB；长按 0.5 秒后每 125 ms 连调。＋键同时解除静音。按键与 USB 共同修改同一份目标增益；未增加 USB 控件状态通知端点，因此实体键操作后，系统滑块不保证立即同步显示。
+- 2.09 的 SW1 / PA2 与 SW2 / PA3 分别通过 HID 请求主机降低/提高音量；主机再通过 UAC 下发实际增益，按键不直接写增益。系统应选择本声卡为当前输出设备。
 - 上电固件默认 −12 dB，主机可能恢复自己的音量设置。前 54 dB 使用耳放模拟衰减，剩余 6 dB 使用 DAC 数字衰减；静音同时控制 DAC soft mute 与耳机输出 mute。所有 I²C 写入及回读在主循环处理，不在 USB/DMA 中断执行。
-- ADC 寄存器默认只在启动后读取一轮，避免持续轮询；需要新数据时手动刷新。暂停播放并不等于静音数据仍在传输，本机播放器暂停时会关闭音频端点。
+- 2.08 的寄存器快照由主循环定期更新，读取命令本身没有刷新副作用。暂停播放并不等于静音数据仍在传输，本机播放器暂停时会关闭音频端点。
 
 ```sh
-# 读取目标增益、应用增益、耳放寄存器回读与按键事件计数
+# 兼容工具：读取目标增益、应用增益与耳放回读，minus/plus_events 为 HID 按下次数
 firmware/.venv/bin/python firmware/tools/playback_control.py
 firmware/.venv/bin/python firmware/tools/playback_control.py --volume-db -24
 firmware/.venv/bin/python firmware/tools/playback_control.py --mute on
 firmware/.venv/bin/python firmware/tools/playback_control.py --mute off
-# 刷新一轮 ADC 诊断，同时停止连续轮询
+# 旧调试请求仍兼容；2.08 默认每秒刷新，无需主动请求
+# 追加一轮 ADC 诊断，同时停止旧版连续轮询模式
 firmware/.venv/bin/python firmware/tools/playback_control.py --adc-poll once
 # 仅排查时需要：重新启用持续 ADC 轮询
 firmware/.venv/bin/python firmware/tools/playback_control.py --adc-poll continuous
@@ -247,7 +331,7 @@ firmware/.venv/bin/python firmware/tools/audio_check.py --trace --output firmwar
 
 录音检查保存 WAV 和 JSON（峰值、RMS、非零计数、USB/DMA 前后计数及错误增量）；`--duplex` 同时发送静音播放。`--trace` 读取上次启动时的 GPIOB 快照并保存 BIN/JSON，并非实时逻辑分析仪；PB6/7/8 分别为 WS/BCLK/DATA，采样窗口约 114 µs。
 
-扩展诊断为 `0xC1/0x43`，`wValue=wIndex=0`，最长 256 字节，64 个小端 uint32；脚本给出各字段名称。包含 ADC/DAC 独立就绪、原始 RX、USB 队列、反馈完成计数、缓存的 ADC 寄存器、端点状态及峰值。寄存器默认只在启动后或手动请求时由主循环分次读取，不能把缓存的多字节峰值当作实时或同时刻的精密测量。`0xC1/0x44` 读取只读 GPIO 快照，`wValue` 是 4 字节对齐的字节偏移、`wIndex=0`，总长 8192 字节。
+扩展诊断为 `0xC1/0x43`，`wValue=wIndex=0`，最长 256 字节，64 个小端 uint32；脚本给出各字段名称。包含 ADC/DAC 独立就绪、原始 RX、USB 队列、反馈完成计数、缓存的 ADC 寄存器、端点状态及峰值。2.08 寄存器由主循环每秒启动一轮分次读取，不能把缓存的多字节峰值当作实时或同时刻的精密测量。`0xC1/0x44` 读取只读 GPIO 快照，`wValue` 是 4 字节对齐的字节偏移、`wIndex=0`，总长 8192 字节。
 
 ## 板级实现
 

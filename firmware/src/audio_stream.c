@@ -93,13 +93,14 @@ void DMA1_Channel3_IRQHandler(void)
     uint32_t available = play_write - play_read;
     if (available >= 192) play_primed = true;
     for (unsigned i = 0; i < DMA_WORDS / 2; i += 4) {
-        bool valid = dac_ready && play_active && play_primed && play_write - play_read >= 2;
+        bool consume = play_active && play_primed && play_write - play_read >= 2;
+        bool valid = dac_ready && consume;
         tx_dma[offset+i] = valid ? playback[play_read % RING_WORDS] : 0;
         tx_dma[offset+i+1] = 0;
         tx_dma[offset+i+2] = valid ? playback[(play_read+1) % RING_WORDS] : 0;
         tx_dma[offset+i+3] = 0;
         if (tx_dma[offset+i] || tx_dma[offset+i+2]) playback_debug[18]++;
-        if (valid) play_read += 2;
+        if (consume) play_read += 2;
         else if (play_active && play_primed) { diagnostics[9]++; play_primed = false; }
     }
 }

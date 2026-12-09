@@ -21,6 +21,7 @@ extern "C" {
 #include "audio_class.h"
 #include "usbd_core.h"
 #include "audio_conf.h"
+#include "hid_volume.h"
 
 /** @addtogroup AT32F402_405_middlewares_usbd_class
   * @{
@@ -195,7 +196,7 @@ extern "C" {
 #define USBD_AUDIO_CONFIG_DESC_SIZE       ( 0x12 + AUDIO_INTERFACE_LEN + \
                                           + (0x31 + AUDIO_SPK_FREQ_SIZE * 3) \
                                           + (0x31 + AUDIO_MIC_FREQ_SIZE * 3) \
-                                          + (9 * AUDIO_SUPPORT_FEEDBACK) \
+                                          + (9 * AUDIO_SUPPORT_FEEDBACK) + HID_VOLUME_CONFIG_SIZE \
                                           )
 #define SAMPLE_FREQ(frq)                 (uint8_t)(frq), (uint8_t)((frq >> 8)), (uint8_t)((frq >> 16))
 
