@@ -1,0 +1,22 @@
+part,feature,x_mm,y_mm,z_mm,direction,size,note
+03-front,lid_thread,-4.8,0.4,19.0,-Z,M2x0.4 depth5 / pilot1.6 depth6,2x per module; local corner stock; model is tap drill
+02-lid,lid_screw,-4.8,0.4,20.8,-Z,through2.2 / CSK3.9x90deg,M2x6 countersunk; confirm purchased head
+01-body,lid_thread,54.8,0.4,19.0,-Z,M2x0.4 depth5 / pilot1.6 depth6,2x per module; local corner stock; model is tap drill
+02-lid,lid_screw,54.8,0.4,20.8,-Z,through2.2 / CSK3.9x90deg,M2x6 countersunk; confirm purchased head
+03-front,lid_thread,-4.8,29.6,19.0,-Z,M2x0.4 depth5 / pilot1.6 depth6,2x per module; local corner stock; model is tap drill
+02-lid,lid_screw,-4.8,29.6,20.8,-Z,through2.2 / CSK3.9x90deg,M2x6 countersunk; confirm purchased head
+01-body,lid_thread,54.8,29.6,19.0,-Z,M2x0.4 depth5 / pilot1.6 depth6,2x per module; local corner stock; model is tap drill
+02-lid,lid_screw,54.8,29.6,20.8,-Z,through2.2 / CSK3.9x90deg,M2x6 countersunk; confirm purchased head
+08-support-pad-qty2,H1,48.5,5.5,1.8,+Z,plastic OD5 ID2.2 height2.3,support only; no body boss or floor hole; attachment method not specified
+08-support-pad-qty2,H2,48.5,24.5,1.8,+Z,plastic OD5 ID2.2 height2.3,support only; no body boss or floor hole; attachment method not specified
+03-front,J1,-0.25,21,11.8,+X,through diameter 12.6,preserved XY; Z lowered0.5 from V2.1
+03-front,J2,-0.25,7.15,7.8,+X,through diameter 5.6,preserved XY; Z lowered0.5 from V2.1
+01-body,USB,54.8,15,6.93,-X,11.6x6.2 R1.5 through,local panel1.6; outer relief18x15 R3 depth2.7; deburr only
+01-body,VOL-,27,-2,6.0,+Y,4.2x3.2 R1.5 through,POM cap3.8x2.8 R1.3; profile gap0.2 per side
+01-body,MON,33,-2,6.0,+Y,4.2x3.2 R1.5 through,POM cap3.8x2.8 R1.3; profile gap0.2 per side
+01-body,VOL+,39,-2,6.0,+Y,4.2x3.2 R1.5 through,POM cap3.8x2.8 R1.3; profile gap0.2 per side
+04-window,BOOT,43.5,23.5,20.75,-Z,diameter2 through,L window; all dimensions in common assembly coordinates
+02-lid,M12_nut_roof_relief,-3.2,12.4,19.0,+Z,3.2x17.2 R1.5 to Z20.10,underside pocket; residual lid0.7; does NOT resolve front sidewall nut interference
+03-front,STRAIGHT_front_pocket,-7.5,1.7,1.8,+X,width26.6 / floorZ1.8 / bottom cornersR1.5 / endX-0.25,top open; straight rails replace local round posts
+02-lid,L_window_corners,0,0,19.8,-Z,R3 on both pocket and aperture,lens and adhesive are matching offset profiles; use this revision DXF
+01-body + 03-front,BOTTOM_DATUM,1.25,15,0,Z,plain butt joint; both bottom planes Z0; assembly step <=0.05,full1.8 floor; NO tongue or rebate; no cosmetic rounds; deburr exposed edges only

@@ -1,0 +1,6 @@
+item,quantity,specification,notes
+M2 heat-set insert,2,OD3.6 L4,Trial hole diameter3.2 depth4.6; use coupon before full print
+M2 low button head screw,2,M2x6,6mm under-head length; nominal model head OD3.8 H1.3
+Acrylic L window,1,2.0mm,Use 04-acrylic-2mm.dxf
+Adhesive window frame,1,0.2mm,Use 06-window-adhesive-0p2mm.dxf
+Plastic support spacer,2,OD5 ID2.2 total height2.5,No integral PCB screw pillars; bond height included
